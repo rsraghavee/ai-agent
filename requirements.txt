@@ -1,0 +1,12 @@
+sentence-transformers
+google-generativeai
+langchain
+chromadb
+pandas
+openai 
+tiktoken
+langchain-community
+langchain-openai
+python-dotenv
+google-genai
+streamlit
