@@ -4,6 +4,7 @@ from langchain_huggingface import HuggingFaceEmbeddings
 from dotenv import load_dotenv
 import os
 from google import genai
+import time
 
 # -----------------------------
 # Load environment variables
@@ -33,7 +34,7 @@ db = Chroma(
 )
 
 # -----------------------------
-# Page Config
+# UI Setup
 # -----------------------------
 st.set_page_config(page_title="AI Recipe Assistant", layout="centered")
 
@@ -41,30 +42,34 @@ st.title("🍳 AI Recipe Assistant")
 st.caption("Smart cooking suggestions using AI + your ingredients")
 
 # -----------------------------
-# Session State (Chat Memory)
+# Session State
 # -----------------------------
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
 # -----------------------------
-# Clear Chat Button
+# Clear Chat
 # -----------------------------
 if st.button("🧹 Clear Chat"):
     st.session_state.messages = []
 
 # -----------------------------
-# Display Chat Messages
+# Display Chat
 # -----------------------------
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
 
 # -----------------------------
-# Chat Input
+# Input
 # -----------------------------
-query = st.chat_input("Enter ingredients (e.g., egg, rice)...")
+query = st.chat_input("Enter ingredients or request...")
 
+# -----------------------------
+# Process Query
+# -----------------------------
 if query:
+
     # Show user message
     st.session_state.messages.append({"role": "user", "content": query})
 
@@ -77,21 +82,48 @@ if query:
     results = db.similarity_search(query, k=5)
 
     if not results:
+        msg = "❌ No recipes found"
         with st.chat_message("assistant"):
-            st.markdown("❌ No recipes found")
-        st.session_state.messages.append({"role": "assistant", "content": "No recipes found"})
+            st.markdown(msg)
+        st.session_state.messages.append({"role": "assistant", "content": msg})
         st.stop()
 
     # -----------------------------
-    # Re-ranking (Better Accuracy)
+    # Filter: Avoid oven recipes
+    # -----------------------------
+    if "no oven" in query.lower() or "without oven" in query.lower():
+        results = [
+            r for r in results
+            if "oven" not in r.metadata.get("instructions", "").lower()
+        ]
+
+    # -----------------------------
+    # Improved Scoring
     # -----------------------------
     query_ingredients = [i.strip().lower() for i in query.split(",")]
 
     def score(recipe):
-        recipe_ingredients = recipe.metadata.get("ingredients", "").lower()
-        return sum(1 for i in query_ingredients if i in recipe_ingredients)
+        recipe_ingreds = set(recipe.metadata.get("ingredients", "").lower().split(", "))
+        user_ingreds = set(query_ingredients)
+
+        matches = user_ingreds.intersection(recipe_ingreds)
+        missing_user = user_ingreds - recipe_ingreds
+        extra_recipe = recipe_ingreds - user_ingreds
+
+        return (
+            len(matches) * 5
+            - len(missing_user) * 4
+            - len(extra_recipe) * 1
+        )
 
     results = sorted(results, key=score, reverse=True)[:3]
+
+    # -----------------------------
+    # Debug Expander
+    # -----------------------------
+    with st.expander("🔍 See Retrieved Recipes (Debug)"):
+        for r in results:
+            st.write(r.metadata)
 
     # -----------------------------
     # Build Context
@@ -106,7 +138,7 @@ Instructions: {meta.get('instructions', '')}
 """
 
     # -----------------------------
-    # Chat History (for context)
+    # Chat History
     # -----------------------------
     history_text = ""
     for msg in st.session_state.messages:
@@ -127,41 +159,55 @@ User input:
 Recipes:
 {context}
 
+IMPORTANT:
+- Understand user intent (ingredients, dessert, time, etc.)
+- If user says no oven → avoid baked recipes
+- Prefer recipes using most ingredients
+- If not all ingredients can be used, explain clearly
+- Suggest quick recipes if time is mentioned
+- If input is unclear, guide user politely.
+
 Your task:
-1. Suggest the best recipe
-2. Explain why it matches in simple words for 1 to 2 sentences
-3. Give step-by-step instructions
+1. Suggest best recipe
+2. Explain briefly (1-2 lines)
+3. Give clear step-by-step instructions
 4. Mention missing ingredients
+5. Suggest how to use leftover ingredients
+
+If input is unclear, guide user politely.
 
 Keep it friendly and clear.
 """
 
     # -----------------------------
-    # Generate Response
+    # Gemini Call with Retry
     # -----------------------------
     with st.chat_message("assistant"):
         with st.spinner("Cooking... 🍳"):
 
-            try:
-                response = client.models.generate_content(
-                    model="gemini-2.5-flash",
-                    contents=prompt
-                )
+            response = None
+            for _ in range(3):
+                try:
+                    response = client.models.generate_content(
+                        model="gemini-flash-latest",
+                        contents=prompt
+                    )
+                    break
+                except Exception:
+                    time.sleep(2)
 
-                response_text = response.text
-
-                st.markdown(response_text)
-
-                # Save to chat
+            if response is None:
+                msg = "⚠️ Server is busy. Please try again in a few seconds."
+                st.markdown(msg)
                 st.session_state.messages.append({
                     "role": "assistant",
-                    "content": response_text
+                    "content": msg
                 })
+            else:
+                text = response.text
+                st.markdown(text)
 
-            except Exception as e:
-                error_msg = f"❌ Error: {e}"
-                st.markdown(error_msg)
                 st.session_state.messages.append({
                     "role": "assistant",
-                    "content": error_msg
+                    "content": text
                 })
