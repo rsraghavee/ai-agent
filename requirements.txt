@@ -10,3 +10,5 @@ langchain-openai
 python-dotenv
 google-genai
 streamlit
+langchain_huggingface
+torchvision
